@@ -1,5 +1,7 @@
 """每日新闻摘要推送:抓取 RSS -> Claude 分类总结成中文 -> 邮件发送。"""
+import html as htmllib
 import os
+import re
 import smtplib
 import ssl
 import time
@@ -28,6 +30,16 @@ MODEL = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
 # ============================
 
 
+def clean_text(raw, limit=350):
+    """去掉 HTML 标签和多余空白,并截断到合适长度。"""
+    text = re.sub(r"<[^>]+>", " ", raw or "")
+    text = htmllib.unescape(text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + "..."
+    return text
+
+
 def fetch_items():
     cutoff = datetime.now(timezone.utc) - timedelta(hours=HOURS)
     items = []
@@ -46,7 +58,7 @@ def fetch_items():
                 items.append({
                     "source": name,
                     "title": e.get("title", "").strip(),
-                    "summary": (e.get("summary", "") or "")[:300],
+                    "summary": clean_text(e.get("summary", "")),
                     "link": e.get("link", ""),
                 })
         except Exception as ex:
@@ -88,16 +100,24 @@ def summarize(items):
 
 
 def plain_digest(items):
-    """免费模式:不调用 AI,直接按来源列出标题和链接。"""
-    html = "<h2>今日头条(英文原标题)</h2>"
+    """免费模式:不调用 AI,按来源列出标题、RSS 自带的内容摘要和原文链接。"""
+    html = "<h2>今日要闻简报</h2><p style='color:#666'>每条为新闻标题和摘要,感兴趣请点「阅读原文」。</p>"
     by_source = {}
     for i in items:
         by_source.setdefault(i["source"], []).append(i)
     for source, lst in by_source.items():
-        html += f"<h3>{source}</h3><ul>"
+        html += f"<h3 style='border-bottom:1px solid #ddd;padding-bottom:4px'>{source}</h3>"
         for i in lst[:10]:
-            html += f'<li><a href="{i["link"]}">{i["title"]}</a></li>'
-        html += "</ul>"
+            summary = i["summary"]
+            if summary.strip().lower() == i["title"].strip().lower():
+                summary = ""
+            html += (
+                "<div style='margin:14px 0'>"
+                f"<div style='font-weight:bold'>{i['title']}</div>"
+                + (f"<div style='color:#444;margin:4px 0'>{summary}</div>" if summary else "")
+                + f"<a href=\"{i['link']}\">阅读原文 &rarr;</a>"
+                "</div>"
+            )
     return html
 
 
@@ -137,7 +157,7 @@ def main():
         body = summarize(items)
         body = body.replace("```html", "").replace("```", "").strip()
     else:
-        print("未设置 ANTHROPIC_API_KEY,使用免费模式(只列标题和链接)")
+        print("未设置 ANTHROPIC_API_KEY,使用免费模式(标题加内容摘要)")
         body = plain_digest(items)
     subject = f"{COUNTRY}每日简报 · {datetime.now().strftime('%Y-%m-%d')}"
     send_email(subject, body)
